@@ -1,0 +1,1 @@
+To stop local ShopDesk, close the two PowerShell windows opened by start-windows.ps1.

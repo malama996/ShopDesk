@@ -1,0 +1,11 @@
+# ShopDesk — Family shop management, developed by zntech.tech
+User-agent: *
+Allow: /
+Allow: /assets/
+Allow: /icons/
+Allow: /manifest.webmanifest
+Disallow: /api/
+Disallow: /sw.js
+Disallow: /index.html
+
+Sitemap: https://shopdesk.onrender.com/sitemap.xml
