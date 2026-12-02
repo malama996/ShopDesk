@@ -308,6 +308,7 @@ function App() {
   const nav = [
     ["Dashboard", LayoutDashboard],
     ["Point of Sale", ShoppingCart],
+    ["Customers & Credit", Users],
     ["Inventory", Package],
     ["Purchases", Truck],
     ["Expenses", Receipt],
@@ -669,6 +670,8 @@ function App() {
             <Expenses request={request} />
           ) : page === "Reports" ? (
             <Reports request={request} />
+          ) : page === "Customers & Credit" ? (
+            <CustomersCredit request={request} notify={setNotice} isAdmin={isAdmin} />
           ) : page === "Team" ? (
             <Team request={request} admin={isAdmin} />
           ) : (
@@ -1128,12 +1131,6 @@ function Landing({ onEnter }: { onEnter: () => void }) {
                       draggable={false}
                     />
                   </figure>
-                  <div className="ps-chip">
-                    <Smartphone size={15} /> Installs on this device
-                  </div>
-                  <div className="ps-chip ps-chip-top">
-                    <ShieldCheck size={15} /> Manager approved cash
-                  </div>
                 </div>
               </div>
             </div>
@@ -1958,6 +1955,149 @@ function Expenses({
     </>
   );
 }
+function CustomersCredit({
+  request,
+  notify,
+  isAdmin,
+}: {
+  request: (p: string, o?: any) => Promise<any>;
+  notify: (s: string) => void;
+  isAdmin: boolean;
+}) {
+  const { data: customers, setData: setCustomers } = useData<any[]>(request, "/customers");
+  const { data: aging } = useData<any>(request, "/reports/credit-aging");
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [limit, setLimit] = useState("");
+  const [payCustId, setPayCustId] = useState("");
+  const [payAmount, setPayAmount] = useState("");
+  const [payMethod, setPayMethod] = useState("Cash");
+  const [busy, setBusy] = useState(false);
+
+  async function addCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      const c = await request("/customers", {
+        method: "POST",
+        body: JSON.stringify({
+          name: name.trim(),
+          phone: phone.trim(),
+          credit_limit: limit ? Number(limit) : 0,
+        }),
+      });
+      setCustomers((prev) => [...(prev || []), c]);
+      setName("");
+      setPhone("");
+      setLimit("");
+      notify(`Customer ${c.name} added`);
+    } catch (err: any) {
+      notify(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function recordPayment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!payCustId || !payAmount || Number(payAmount) <= 0) return;
+    setBusy(true);
+    try {
+      const res = await request(`/customers/${payCustId}/payments`, {
+        method: "POST",
+        body: JSON.stringify({
+          amount: Number(payAmount),
+          payment_method: payMethod,
+          note: "Credit repayment",
+        }),
+      });
+      notify(`Payment recorded · Remaining balance: ${money(res.new_balance)}`);
+      setPayAmount("");
+      const updated = await request("/customers");
+      setCustomers(updated);
+    } catch (err: any) {
+      notify(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="panel" style={{ display: "grid", gap: "18px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+        <div>
+          <h2>Customers & Credit Ledger</h2>
+          <p className="muted">Track who owes the shop, credit limits, and repayments.</p>
+        </div>
+        {aging && (
+          <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+            <span>Outstanding: <b>{money(aging.total_outstanding)}</b></span>
+            <span>Over 30d: <b>{money(aging.buckets?.over_30_days || 0)}</b></span>
+          </div>
+        )}
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "16px" }}>
+        <form onSubmit={addCustomer} className="panel" style={{ display: "grid", gap: "10px" }}>
+          <h3>Add Customer</h3>
+          <input placeholder="Full name" value={name} onChange={(e) => setName(e.target.value)} required />
+          <input placeholder="Phone number" value={phone} onChange={(e) => setPhone(e.target.value)} />
+          <input type="number" min="0" step="0.01" placeholder="Credit limit (0 = unlimited)" value={limit} onChange={(e) => setLimit(e.target.value)} />
+          <button className="checkout-btn" disabled={busy} type="submit">Save Customer</button>
+        </form>
+
+        <form onSubmit={recordPayment} className="panel" style={{ display: "grid", gap: "10px" }}>
+          <h3>Record Credit Repayment</h3>
+          <select value={payCustId} onChange={(e) => setPayCustId(e.target.value)} required>
+            <option value="">Select customer…</option>
+            {(customers || []).filter((c) => Number(c.outstanding_balance) > 0).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} — Owes {money(c.outstanding_balance)}
+              </option>
+            ))}
+          </select>
+          <input type="number" min="0.01" step="0.01" placeholder="Amount paid" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} required />
+          <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
+            <option>Cash</option>
+            <option>Mobile Money</option>
+            <option>Card</option>
+            <option>Bank Transfer</option>
+          </select>
+          <button className="checkout-btn" disabled={busy} type="submit">Record Payment</button>
+        </form>
+      </div>
+
+      <div style={{ overflowX: "auto" }}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Customer</th>
+              <th>Phone</th>
+              <th>Credit Limit</th>
+              <th>Outstanding Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(customers || []).map((c) => (
+              <tr key={c.id}>
+                <td><b>{c.name}</b></td>
+                <td>{c.phone || "—"}</td>
+                <td>{Number(c.credit_limit) > 0 ? money(c.credit_limit) : "Unlimited"}</td>
+                <td style={{ color: Number(c.outstanding_balance) > 0 ? "#dc2626" : "inherit", fontWeight: 600 }}>
+                  {money(c.outstanding_balance)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {isAdmin && (
+        <small className="muted">Tip: Returns on credit sales automatically clear out the customer&apos;s balance.</small>
+      )}
+    </div>
+  );
+}
 function POS({
   request,
   notify,
@@ -1966,10 +2106,13 @@ function POS({
   notify: (s: string) => void;
 }) {
   const { data: products } = useData<Product[]>(request, "/products"),
+    { data: customers } = useData<any[]>(request, "/customers"),
     { data: shift, setData: setShift } = useData<any>(request, "/cash-shifts/current"),
     [cart, setCart] = useState<{ p: Product; q: number }[]>([]),
     [search, setSearch] = useState(""),
     [method, setMethod] = useState("Cash"),
+    [customerId, setCustomerId] = useState(""),
+    [amountPaid, setAmountPaid] = useState(""),
     [busy, setBusy] = useState(false),
     [shiftBusy, setShiftBusy] = useState(false),
     [floatValue, setFloatValue] = useState(""),
@@ -1994,17 +2137,31 @@ function POS({
   }
   async function checkout() {
     if (!cart.length) return;
+    if (method === "Credit" && !customerId) {
+      notify("Select a customer for credit sales.");
+      return;
+    }
     setBusy(true);
     try {
+      const payload: any = {
+        payment_method: method,
+        items: cart.map((x) => ({ product_id: x.p.id, quantity: x.q })),
+      };
+      if (method === "Credit") {
+        payload.customer_id = Number(customerId);
+        payload.amount_paid = amountPaid ? Number(amountPaid) : 0;
+      }
       const r = await request("/sales", {
         method: "POST",
-        body: JSON.stringify({
-          payment_method: method,
-          items: cart.map((x) => ({ product_id: x.p.id, quantity: x.q })),
-        }),
+        body: JSON.stringify(payload),
       });
-      notify(`Sale completed · ${r.receipt_no} · ${money(r.total)}`);
+      notify(
+        r.balance_due > 0
+          ? `Credit sale · ${r.receipt_no} · Balance ${money(r.balance_due)}`
+          : `Sale completed · ${r.receipt_no} · ${money(r.total)}`
+      );
       setCart([]);
+      setAmountPaid("");
     } catch (e: any) {
       notify(e.message);
     } finally {
@@ -2201,7 +2358,30 @@ function POS({
               <option>Card</option>
               <option>Mobile Money</option>
               <option>Bank Transfer</option>
+              <option>Credit</option>
             </select>
+            {method === "Credit" && (
+              <div style={{ display: "grid", gap: "8px", marginTop: "8px" }}>
+                <label>Customer</label>
+                <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+                  <option value="">Select customer…</option>
+                  {(customers || []).map((c: any) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} (Bal: {money(c.outstanding_balance)})
+                    </option>
+                  ))}
+                </select>
+                <label>Amount paid now (optional)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="0.00"
+                  value={amountPaid}
+                  onChange={(e) => setAmountPaid(e.target.value)}
+                />
+              </div>
+            )}
             <button
               className="checkout-btn"
               disabled={!cart.length || busy}
@@ -2230,6 +2410,15 @@ function Reports({ request }: { request: (p: string) => Promise<any> }) {
   async function exportExcel() {
     const XLSX = await import("xlsx");
     const workbook = XLSX.utils.book_new();
+    const summaryRows = [
+      { Metric: "Report Date", Value: new Date().toLocaleString() },
+      { Metric: "Sales Today", Value: Number(s?.today_sales || 0) },
+      { Metric: "Estimated Profit", Value: Number(s?.today_profit || 0) },
+      { Metric: "Expenses Today", Value: Number(s?.today_expenses || 0) },
+      { Metric: "Stock Value", Value: Number(s?.stock_value || 0) },
+      { Metric: "Shopping List Est. Cost", Value: Number(reorder?.estimated_total || 0) },
+    ];
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryRows), "Executive Summary");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(sales || []), "Sales");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(reorder?.items || []), "Shopping List");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(daily || []), "Daily Sales");
@@ -2242,15 +2431,23 @@ function Reports({ request }: { request: (p: string) => Promise<any> }) {
       import("jspdf-autotable"),
     ]);
     const doc = new jsPDF();
+    doc.setFillColor(15, 23, 42);
+    doc.rect(0, 0, 210, 28, "F");
+    doc.setTextColor(255, 255, 255);
     doc.setFontSize(16);
-    doc.text("ShopDesk Daily and Shopping Report", 14, 18);
-    doc.setFontSize(11);
-    doc.text(`Sales today: ${money(s?.today_sales || 0)}`, 14, 28);
-    doc.text(`Estimated profit: ${money(s?.today_profit || 0)}`, 14, 35);
-    doc.text(`Estimated shopping cost: ${money(reorder?.estimated_total || 0)}`, 14, 42);
+    doc.text("ShopDesk Executive & Reorder Report", 14, 14);
+    doc.setFontSize(9);
+    doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 22);
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(10);
+    doc.text(`Sales today: ${money(s?.today_sales || 0)}`, 14, 38);
+    doc.text(`Estimated profit: ${money(s?.today_profit || 0)}`, 78, 38);
+    doc.text(`Shopping cost: ${money(reorder?.estimated_total || 0)}`, 142, 38);
+
     autoTable(doc, {
-      startY: 50,
-      head: [["Item", "Available", "Buy", "Unit cost", "Estimated cost"]],
+      startY: 46,
+      head: [["Item", "Available", "Buy Qty", "Unit Cost", "Estimated Cost"]],
       body: (reorder?.items || []).map((item: any) => [
         item.name,
         item.available,
@@ -2258,13 +2455,16 @@ function Reports({ request }: { request: (p: string) => Promise<any> }) {
         money(item.unit_cost),
         money(item.estimated_cost),
       ]),
+      headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: "bold" },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      styles: { fontSize: 9, cellPadding: 3 },
     });
     doc.save(`ShopDesk-report-${new Date().toISOString().slice(0, 10)}.pdf`);
   }
 
   async function exportWord() {
-    const { Document, Packer, Paragraph, Table, TableCell, TableRow, TextRun } = await import("docx");
-    const rows = (reorder?.items || []).map((item: any) =>
+    const { Document, Packer, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType } = await import("docx");
+    const rows = (reorder?.items || []).map((item: any, idx: number) =>
       new TableRow({
         children: [
           item.name,
@@ -2272,21 +2472,31 @@ function Reports({ request }: { request: (p: string) => Promise<any> }) {
           String(item.recommended_quantity),
           money(item.unit_cost),
           money(item.estimated_cost),
-        ].map((value) => new TableCell({ children: [new Paragraph(String(value))] })),
+        ].map((value) =>
+          new TableCell({
+            shading: idx % 2 === 1 ? { type: ShadingType.CLEAR, fill: "F8FAFC" } : undefined,
+            children: [new Paragraph({ children: [new TextRun({ text: String(value), size: 20 })] })],
+          }),
+        ),
       }),
     );
     const reportDocument = new Document({
       sections: [{
         children: [
-          new Paragraph({ children: [new TextRun({ text: "ShopDesk Shopping Report", bold: true, size: 32 })] }),
-          new Paragraph(`Sales today: ${money(s?.today_sales || 0)}`),
-          new Paragraph(`Estimated profit: ${money(s?.today_profit || 0)}`),
-          new Paragraph(`Estimated shopping cost: ${money(reorder?.estimated_total || 0)}`),
+          new Paragraph({ children: [new TextRun({ text: "ShopDesk Executive & Reorder Report", bold: true, size: 34, color: "0F172A" })] }),
+          new Paragraph({ children: [new TextRun({ text: `Generated: ${new Date().toLocaleString()}`, size: 18, color: "64748B" })] }),
+          new Paragraph({ text: "" }),
+          new Paragraph({ children: [new TextRun({ text: `Sales today: ${money(s?.today_sales || 0)}   |   Estimated profit: ${money(s?.today_profit || 0)}   |   Shopping cost: ${money(reorder?.estimated_total || 0)}`, bold: true, size: 22 })] }),
+          new Paragraph({ text: "" }),
           new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
             rows: [
               new TableRow({
-                children: ["Item", "Available", "Buy", "Unit cost", "Estimated cost"].map((value) =>
-                  new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: value, bold: true })] })] }),
+                children: ["Item", "Available", "Buy Qty", "Unit Cost", "Estimated Cost"].map((value) =>
+                  new TableCell({
+                    shading: { type: ShadingType.CLEAR, fill: "0F172A" },
+                    children: [new Paragraph({ children: [new TextRun({ text: value, bold: true, color: "FFFFFF", size: 20 })] })],
+                  }),
                 ),
               }),
               ...rows,
