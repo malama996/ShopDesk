@@ -23,7 +23,7 @@ except ImportError:
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import OAuth2PasswordBearer
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -85,6 +85,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(30), default="cashier")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 class CashShift(Base):
     __tablename__ = "cash_shifts"
@@ -120,9 +121,17 @@ class Sale(Base):
     receipt_no: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     total: Mapped[Decimal] = mapped_column(Numeric(12,2))
     payment_method: Mapped[str] = mapped_column(String(30), default="Cash")
+    amount_paid: Mapped[Decimal] = mapped_column(Numeric(12,2), default=0)
+    balance_due: Mapped[Decimal] = mapped_column(Numeric(12,2), default=0)
+    credit_status: Mapped[str] = mapped_column(String(20), default="paid", index=True)
+    due_date: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    customer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("customers.id"), nullable=True, index=True)
     cashier_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
     shift_id: Mapped[Optional[int]] = mapped_column(ForeignKey("cash_shifts.id"), nullable=True)
+    voided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    voided_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+    void_reason: Mapped[str] = mapped_column(String(250), default="")
     items: Mapped[list["SaleItem"]] = relationship(cascade="all, delete-orphan")
 class SaleItem(Base):
     __tablename__ = "sale_items"
@@ -140,15 +149,22 @@ class Expense(Base):
     title: Mapped[str] = mapped_column(String(160))
     category: Mapped[str] = mapped_column(String(80), default="Other")
     amount: Mapped[Decimal] = mapped_column(Numeric(12,2))
+    payment_method: Mapped[str] = mapped_column(String(30), default="Cash")
+    shift_id: Mapped[Optional[int]] = mapped_column(ForeignKey("cash_shifts.id"), nullable=True)
     note: Mapped[str] = mapped_column(String(500), default="")
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 class Purchase(Base):
     __tablename__ = "purchases"
     id: Mapped[int] = mapped_column(primary_key=True)
+    supplier_id: Mapped[Optional[int]] = mapped_column(ForeignKey("suppliers.id"), nullable=True, index=True)
     supplier: Mapped[str] = mapped_column(String(160), default="Walk-in supplier")
     reference: Mapped[str] = mapped_column(String(80), default="")
     total: Mapped[Decimal] = mapped_column(Numeric(12,2))
+    amount_paid: Mapped[Decimal] = mapped_column(Numeric(12,2), default=0)
+    balance_due: Mapped[Decimal] = mapped_column(Numeric(12,2), default=0)
+    payment_status: Mapped[str] = mapped_column(String(20), default="paid", index=True)
+    due_date: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     note: Mapped[str] = mapped_column(String(500), default="")
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
@@ -181,6 +197,82 @@ class PushSubscription(Base):
     user_agent: Mapped[str] = mapped_column(String(255), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     last_seen: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+class Customer(Base):
+    __tablename__ = "customers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), index=True)
+    phone: Mapped[str] = mapped_column(String(40), default="", index=True)
+    email: Mapped[str] = mapped_column(String(160), default="")
+    address: Mapped[str] = mapped_column(String(250), default="")
+    credit_limit: Mapped[Decimal] = mapped_column(Numeric(12,2), default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    note: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+class CreditPayment(Base):
+    __tablename__ = "credit_payments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), index=True)
+    sale_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sales.id"), nullable=True, index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12,2))
+    payment_method: Mapped[str] = mapped_column(String(30), default="Cash")
+    received_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    shift_id: Mapped[Optional[int]] = mapped_column(ForeignKey("cash_shifts.id"), nullable=True)
+    note: Mapped[str] = mapped_column(String(250), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+class SaleReturn(Base):
+    __tablename__ = "sale_returns"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sale_id: Mapped[int] = mapped_column(ForeignKey("sales.id"), index=True)
+    returned_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    approved_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+    total_refund: Mapped[Decimal] = mapped_column(Numeric(12,2))
+    refund_method: Mapped[str] = mapped_column(String(30), default="Cash")
+    reason: Mapped[str] = mapped_column(String(250), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    items: Mapped[list["SaleReturnItem"]] = relationship(cascade="all, delete-orphan")
+class SaleReturnItem(Base):
+    __tablename__ = "sale_return_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    return_id: Mapped[int] = mapped_column(ForeignKey("sale_returns.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    quantity: Mapped[Decimal] = mapped_column(Numeric(12,3))
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(12,2))
+    line_total: Mapped[Decimal] = mapped_column(Numeric(12,2))
+class Supplier(Base):
+    __tablename__ = "suppliers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), index=True)
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    email: Mapped[str] = mapped_column(String(160), default="")
+    address: Mapped[str] = mapped_column(String(250), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    note: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+class SupplierPayment(Base):
+    __tablename__ = "supplier_payments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
+    purchase_id: Mapped[Optional[int]] = mapped_column(ForeignKey("purchases.id"), nullable=True, index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12,2))
+    payment_method: Mapped[str] = mapped_column(String(30), default="Cash")
+    paid_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    note: Mapped[str] = mapped_column(String(250), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    action: Mapped[str] = mapped_column(String(80), index=True)
+    entity_type: Mapped[str] = mapped_column(String(50), index=True)
+    entity_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    details: Mapped[str] = mapped_column(String(1000), default="")
+    ip_address: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(160), index=True)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
 # The schema is owned by Alembic (backend/alembic/versions). Nothing is created at import
 # or startup, so a deployment can never silently drift from its migrations.
@@ -198,9 +290,11 @@ def current_user(token: str = Depends(oauth2), db: Session = Depends(get_db)):
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], issuer=JWT_ISSUER, options={"require_exp": True})
         uid = int(payload.get("sub", 0))
+        tv = int(payload.get("tv", 0))
     except (JWTError, ValueError): raise HTTPException(status_code=401, detail="Invalid or expired session")
     user = db.get(User, uid)
     if not user or not user.active: raise HTTPException(status_code=401, detail="Account unavailable")
+    if tv != (user.token_version or 0): raise HTTPException(status_code=401, detail="Session has been revoked")
     return user
 
 def manager_user(user: User = Depends(current_user)):
@@ -234,24 +328,23 @@ def _prune_attempts(attempts: deque) -> None:
     while attempts and attempts[0] < cutoff:
         attempts.popleft()
 
-def _login_blocked(key: str) -> bool:
-    with _login_lock:
-        attempts = _login_attempts[key]
-        _prune_attempts(attempts)
-        return len(attempts) >= LOGIN_MAX_ATTEMPTS
+def _login_blocked(db: Session, key: str) -> bool:
+    cutoff = datetime.utcnow() - timedelta(seconds=LOGIN_WINDOW_SECONDS)
+    db.query(LoginAttempt).filter(LoginAttempt.attempted_at < cutoff).delete(synchronize_session=False)
+    db.commit()
+    count = db.query(func.count(LoginAttempt.id)).filter(LoginAttempt.key == key, LoginAttempt.attempted_at >= cutoff).scalar()
+    return (count or 0) >= LOGIN_MAX_ATTEMPTS
 
-def _record_failed_login(key: str) -> None:
-    with _login_lock:
-        # Bound the limiter's memory: a flood of unique usernames cannot grow it forever.
-        if len(_login_attempts) > 5000:
-            _login_attempts.clear()
-        attempts = _login_attempts[key]
-        _prune_attempts(attempts)
-        attempts.append(time.monotonic())
+def _record_failed_login(db: Session, key: str) -> None:
+    db.add(LoginAttempt(key=key, attempted_at=datetime.utcnow()))
+    db.commit()
 
-def _clear_login_attempts(key: str) -> None:
-    with _login_lock:
-        _login_attempts.pop(key, None)
+def _clear_login_attempts(db: Session, key: str) -> None:
+    db.query(LoginAttempt).filter(LoginAttempt.key == key).delete(synchronize_session=False)
+    db.commit()
+
+def log_audit(db: Session, user_id: Optional[int], action: str, entity_type: str, entity_id: Optional[int] = None, details: str = "", ip_address: str = "") -> None:
+    db.add(AuditLog(user_id=user_id, action=action[:80], entity_type=entity_type[:50], entity_id=entity_id, details=details[:1000], ip_address=ip_address[:64]))
 
 def password_is_strong(value: str) -> bool:
     return (
@@ -276,15 +369,67 @@ class ProductOut(ProductIn):
 class SaleLineIn(BaseModel): product_id: int; quantity: Decimal = Field(gt=0)
 class SaleIn(BaseModel):
     items: list[SaleLineIn] = Field(min_length=1)
+    payment_method: str = Field(default="Cash", pattern="^(Cash|Card|Mobile Money|Bank Transfer|Credit)$")
+    customer_id: Optional[int] = None
+    amount_paid: Optional[Decimal] = Field(default=None, ge=0)
+    due_date: Optional[datetime] = None
+class ExpenseIn(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    category: str = Field(default="Other", max_length=80)
+    amount: Decimal = Field(gt=0)
     payment_method: str = Field(default="Cash", pattern="^(Cash|Card|Mobile Money|Bank Transfer)$")
-class ExpenseIn(BaseModel): title: str; category: str = "Other"; amount: Decimal = Field(gt=0); note: str = ""
+    note: str = Field(default="", max_length=500)
 class PurchaseLineIn(BaseModel): product_id: int; quantity: Decimal = Field(gt=0); unit_cost: Decimal = Field(ge=0)
-class PurchaseIn(BaseModel): supplier: str = "Walk-in supplier"; reference: str = ""; note: str = ""; items: list[PurchaseLineIn] = Field(min_length=1)
+class PurchaseIn(BaseModel):
+    supplier_id: Optional[int] = None
+    supplier: str = Field(default="Walk-in supplier", max_length=160)
+    reference: str = Field(default="", max_length=80)
+    note: str = Field(default="", max_length=500)
+    amount_paid: Optional[Decimal] = Field(default=None, ge=0)
+    due_date: Optional[datetime] = None
+    items: list[PurchaseLineIn] = Field(min_length=1)
 class UserIn(BaseModel):
     username: str = Field(min_length=3, max_length=80)
     full_name: str = Field(min_length=1, max_length=160)
     password: str = Field(min_length=8, max_length=256)
     role: str = Field(default="cashier", pattern="^(cashier|manager|admin)$")
+class UserUpdateIn(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    role: Optional[str] = Field(default=None, pattern="^(cashier|manager|admin)$")
+    active: Optional[bool] = None
+    password: Optional[str] = Field(default=None, min_length=10, max_length=256)
+class CustomerIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    phone: str = Field(default="", max_length=40)
+    email: str = Field(default="", max_length=160)
+    address: str = Field(default="", max_length=250)
+    credit_limit: Decimal = Field(default=0, ge=0)
+    note: str = Field(default="", max_length=500)
+class CreditPaymentIn(BaseModel):
+    sale_id: Optional[int] = None
+    amount: Decimal = Field(gt=0)
+    payment_method: str = Field(default="Cash", pattern="^(Cash|Card|Mobile Money|Bank Transfer)$")
+    note: str = Field(default="", max_length=250)
+class SaleReturnLineIn(BaseModel):
+    product_id: int
+    quantity: Decimal = Field(gt=0)
+class SaleReturnIn(BaseModel):
+    items: list[SaleReturnLineIn] = Field(min_length=1)
+    refund_method: str = Field(default="Credit Clear", pattern="^(Cash|Credit Clear|Mobile Money|Card|Bank Transfer)$")
+    reason: str = Field(default="", max_length=250)
+class SaleVoidIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=250)
+class SupplierIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    phone: str = Field(default="", max_length=40)
+    email: str = Field(default="", max_length=160)
+    address: str = Field(default="", max_length=250)
+    note: str = Field(default="", max_length=500)
+class SupplierPaymentIn(BaseModel):
+    purchase_id: Optional[int] = None
+    amount: Decimal = Field(gt=0)
+    payment_method: str = Field(default="Cash", pattern="^(Cash|Card|Mobile Money|Bank Transfer)$")
+    note: str = Field(default="", max_length=250)
 class OpenCashShiftIn(BaseModel):
     opening_float: Decimal = Field(ge=0)
     note: str = Field(default="", max_length=500)
@@ -370,22 +515,23 @@ def readiness(db:Session=Depends(get_db)):
 @app.post("/api/v1/auth/login")
 def login(data: LoginIn, request: Request, db: Session = Depends(get_db)):
     key = _login_key(request, data.username)
-    if _login_blocked(key):
-        logger.warning("login blocked by rate limit ip=%s username=%s", _client_ip(request), data.username[:80])
+    ip = _client_ip(request)
+    if _login_blocked(db, key):
+        logger.warning("login blocked by rate limit ip=%s username=%s", ip, data.username[:80])
         raise HTTPException(status_code=429, detail="Too many sign-in attempts. Try again later.", headers={"Retry-After": str(LOGIN_WINDOW_SECONDS)})
     user = db.query(User).filter(User.username == data.username).first()
     if not user or not user.active or not pwd.verify(data.password, user.password_hash):
-        _record_failed_login(key)
-        logger.warning("failed login ip=%s username=%s", _client_ip(request), data.username[:80])
+        _record_failed_login(db, key)
+        logger.warning("failed login ip=%s username=%s", ip, data.username[:80])
         raise HTTPException(status_code=401, detail="Incorrect username or password")
-    _clear_login_attempts(key)
+    _clear_login_attempts(db, key)
     issued_at = datetime.now(timezone.utc)
-    token = jwt.encode({"sub":str(user.id), "iss":JWT_ISSUER, "iat":issued_at, "exp":issued_at+timedelta(minutes=ACCESS_TOKEN_MINUTES)}, SECRET_KEY, algorithm=ALGORITHM)
+    token = jwt.encode({"sub":str(user.id), "tv":user.token_version or 0, "iss":JWT_ISSUER, "iat":issued_at, "exp":issued_at+timedelta(minutes=ACCESS_TOKEN_MINUTES)}, SECRET_KEY, algorithm=ALGORITHM)
     return {"access_token":token, "token_type":"bearer", "user":{"id":user.id,"username":user.username,"full_name":user.full_name,"role":user.role}}
 @app.get("/api/v1/auth/me")
 def me(user: User = Depends(current_user)): return {"id":user.id,"username":user.username,"full_name":user.full_name,"role":user.role}
 @app.post("/api/v1/auth/change-password")
-def change_password(data: PasswordChangeIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def change_password(data: PasswordChangeIn, request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)):
     if not pwd.verify(data.current_password, user.password_hash):
         logger.warning("password change rejected user=%s", user.username)
         raise HTTPException(status_code=401, detail="Current password is incorrect")
@@ -394,18 +540,20 @@ def change_password(data: PasswordChangeIn, db: Session = Depends(get_db), user:
     if not password_is_strong(data.new_password):
         raise HTTPException(status_code=400, detail="Password must be at least 10 characters and include a letter and a number")
     user.password_hash = pwd.hash(data.new_password)
+    user.token_version = (user.token_version or 0) + 1
+    log_audit(db, user.id, "password_change", "user", user.id, f"Password changed for {user.username}", _client_ip(request))
     db.commit()
     logger.info("password changed user=%s", user.username)
-    return {"message": "Password updated"}
+    return {"message": "Password updated. Please sign in again."}
 
 @app.get("/api/v1/products", response_model=list[ProductOut])
-def products(q: Optional[str]=Query(default=None, max_length=80), db: Session=Depends(get_db), user: User=Depends(current_user)):
+def products(q: Optional[str]=Query(default=None, max_length=80), limit:int=Query(default=200, ge=1, le=1000), offset:int=Query(default=0, ge=0), db: Session=Depends(get_db), user: User=Depends(current_user)):
     query=db.query(Product).filter(Product.active.is_(True))
     if q:
         # OWASP A03: escape SQL LIKE wildcards so user input cannot broaden the query.
         term = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         query=query.filter(Product.name.ilike(f"%{term}%", escape="\\") | Product.sku.ilike(f"%{term}%", escape="\\"))
-    return query.order_by(Product.name).all()
+    return query.order_by(Product.name).offset(offset).limit(limit).all()
 @app.post("/api/v1/products", response_model=ProductOut)
 def create_product(data: ProductIn, db: Session=Depends(get_db), user: User=Depends(manager_user)):
     if db.query(Product).filter(Product.sku==data.sku).first(): raise HTTPException(409,"SKU already exists")
@@ -413,19 +561,24 @@ def create_product(data: ProductIn, db: Session=Depends(get_db), user: User=Depe
     if p.quantity: db.add(StockMovement(product_id=p.id,movement_type="opening",quantity=p.quantity,note="Opening stock",user_id=user.id))
     db.commit(); db.refresh(p); return p
 @app.patch("/api/v1/products/{pid}", response_model=ProductOut)
-def update_product(pid:int, data:ProductIn, db:Session=Depends(get_db), user:User=Depends(manager_user)):
+def update_product(pid:int, data:ProductIn, request:Request, db:Session=Depends(get_db), user:User=Depends(manager_user)):
     p=db.get(Product,pid)
     if not p: raise HTTPException(404,"Product not found")
     if data.sku != p.sku and db.query(Product).filter(Product.sku==data.sku).first(): raise HTTPException(409,"SKU already exists")
+    old_cost, old_sell = p.cost_price, p.selling_price
     for k,v in data.model_dump().items():
         if k != "quantity": setattr(p,k,v)
+    if old_cost != p.cost_price or old_sell != p.selling_price:
+        log_audit(db, user.id, "product_price_update", "product", p.id, f"{p.name}: cost {old_cost}->{p.cost_price}, sell {old_sell}->{p.selling_price}", _client_ip(request))
     db.commit(); db.refresh(p); return p
 @app.post("/api/v1/products/{pid}/adjust")
-def adjust_stock(pid:int, background:BackgroundTasks, quantity:Decimal=Query(...), note:str=Query(default="Manual adjustment", max_length=250), db:Session=Depends(get_db), user:User=Depends(manager_user)):
+def adjust_stock(pid:int, background:BackgroundTasks, request:Request, quantity:Decimal=Query(...), note:str=Query(default="Manual adjustment", max_length=250), db:Session=Depends(get_db), user:User=Depends(manager_user)):
     p=db.get(Product,pid)
     if not p: raise HTTPException(404,"Product not found")
     if p.quantity+quantity < 0: raise HTTPException(400,"Adjustment would make stock negative")
-    p.quantity += quantity; db.add(StockMovement(product_id=pid,movement_type="adjustment",quantity=quantity,note=note,user_id=user.id)); db.commit()
+    p.quantity += quantity; db.add(StockMovement(product_id=pid,movement_type="adjustment",quantity=quantity,note=note,user_id=user.id))
+    log_audit(db, user.id, "stock_adjustment", "product", p.id, f"{p.name}: qty {quantity:+} ({note})", _client_ip(request))
+    db.commit()
     if quantity < 0 and p.quantity <= p.reorder_level:
         notify_roles(db, ("admin","manager"), "Stock running low", f"{p.name} now has {p.quantity} left (reorder at {p.reorder_level}).", "low_stock", "Inventory", background)
     return {"message":"Stock adjusted","quantity":p.quantity}
@@ -446,7 +599,35 @@ def create_sale(data:SaleIn, background:BackgroundTasks, db:Session=Depends(get_
             if not p: raise HTTPException(404,f"Product {product_id} not found")
             if p.quantity < quantity: raise HTTPException(409,f"Insufficient stock for {p.name}; available {p.quantity}")
             amount=(p.selling_price*quantity).quantize(Decimal("0.01")); total+=amount; prepared.append((p,quantity,amount))
-        sale=Sale(receipt_no=f"SD-{datetime.now(timezone.utc):%y%m%d%H%M%S%f}-{uuid4().hex[:6].upper()}",total=total,payment_method=data.payment_method,cashier_id=user.id,shift_id=open_shift.id if open_shift else None)
+
+        if data.payment_method == "Credit":
+            if not data.customer_id:
+                raise HTTPException(400, "Select a customer for credit sales")
+            cust = db.get(Customer, data.customer_id)
+            if not cust or not cust.active:
+                raise HTTPException(404, "Customer not found or inactive")
+            paid = (data.amount_paid if data.amount_paid is not None else Decimal("0.00")).quantize(Decimal("0.01"))
+            if paid > total:
+                raise HTTPException(400, "Amount paid cannot exceed sale total")
+            balance = (total - paid).quantize(Decimal("0.01"))
+            if cust.credit_limit > 0:
+                current_bal = db.query(func.coalesce(func.sum(Sale.balance_due), 0)).filter(
+                    Sale.customer_id == cust.id, Sale.voided_at.is_(None), Sale.balance_due > 0
+                ).scalar()
+                if Decimal(str(current_bal)) + balance > cust.credit_limit:
+                    raise HTTPException(409, f"Credit limit exceeded for {cust.name} (limit {cust.credit_limit})")
+            c_status = "paid" if balance == 0 else ("partial" if paid > 0 else "unpaid")
+        else:
+            paid = total
+            balance = Decimal("0.00")
+            c_status = "paid"
+
+        sale=Sale(
+            receipt_no=f"SD-{datetime.now(timezone.utc):%y%m%d%H%M%S%f}-{uuid4().hex[:6].upper()}",
+            total=total,payment_method=data.payment_method,amount_paid=paid,balance_due=balance,
+            credit_status=c_status,due_date=data.due_date,customer_id=data.customer_id,
+            cashier_id=user.id,shift_id=open_shift.id if open_shift else None
+        )
         db.add(sale); db.flush()
         for p,qty,amount in prepared:
             p.quantity-=qty
@@ -458,7 +639,7 @@ def create_sale(data:SaleIn, background:BackgroundTasks, db:Session=Depends(get_
             summary=", ".join(f"{p.name} ({p.quantity} left)" for p in low[:3])
             if len(low) > 3: summary += f" and {len(low)-3} more"
             notify_roles(db, ("admin","manager"), "Low stock after sale", summary, "low_stock", "Inventory", background)
-        return {"id":sale.id,"receipt_no":sale.receipt_no,"total":total,"payment_method":sale.payment_method,"created_at":sale.created_at}
+        return {"id":sale.id,"receipt_no":sale.receipt_no,"total":total,"amount_paid":paid,"balance_due":balance,"credit_status":c_status,"payment_method":sale.payment_method,"created_at":sale.created_at}
     except Exception:
         db.rollback(); raise
 @app.get("/api/v1/sales")
@@ -468,10 +649,13 @@ def sales(limit:int=Query(default=50, ge=1, le=200), db:Session=Depends(get_db),
         # OWASP A01: cashiers only see the transactions they recorded.
         query=query.filter(Sale.cashier_id==user.id)
     rows=query.order_by(Sale.created_at.desc()).limit(limit).all()
-    return [{"id":s.id,"receipt_no":s.receipt_no,"total":s.total,"payment_method":s.payment_method,"created_at":s.created_at,"items":[{"name":i.product_name,"quantity":i.quantity,"line_total":i.line_total} for i in s.items]} for s in rows]
+    return [{"id":s.id,"receipt_no":s.receipt_no,"total":s.total,"amount_paid":s.amount_paid,"balance_due":s.balance_due,"credit_status":s.credit_status,"customer_id":s.customer_id,"due_date":s.due_date,"voided_at":s.voided_at,"payment_method":s.payment_method,"created_at":s.created_at,"items":[{"product_id":i.product_id,"name":i.product_name,"quantity":i.quantity,"unit_price":i.unit_price,"line_total":i.line_total} for i in s.items]} for s in rows]
 @app.post("/api/v1/expenses")
 def add_expense(data:ExpenseIn,db:Session=Depends(get_db),user:User=Depends(current_user)):
-    e=Expense(**data.model_dump(),user_id=user.id); db.add(e); db.commit(); db.refresh(e); return {"id":e.id,"title":e.title,"category":e.category,"amount":e.amount,"created_at":e.created_at}
+    open_shift=db.query(CashShift).filter(CashShift.cashier_id==user.id,CashShift.status=="open").first()
+    e=Expense(**data.model_dump(),shift_id=open_shift.id if (open_shift and data.payment_method=="Cash") else None,user_id=user.id)
+    db.add(e); db.commit(); db.refresh(e)
+    return {"id":e.id,"title":e.title,"category":e.category,"amount":e.amount,"payment_method":e.payment_method,"created_at":e.created_at}
 @app.get("/api/v1/expenses")
 def expenses(db:Session=Depends(get_db),user:User=Depends(current_user)):
     query=db.query(Expense)
@@ -570,8 +754,10 @@ def close_cash_shift(shift_id:int,data:CloseCashShiftIn,background:BackgroundTas
     if not shift: raise HTTPException(404,"Cash shift not found")
     if shift.cashier_id!=user.id and user.role not in ("admin","manager"): raise HTTPException(403,"You cannot close another cashier's shift")
     if shift.status!="open": raise HTTPException(409,"Cash shift is already closed")
-    cash_sales=db.query(func.coalesce(func.sum(Sale.total),0)).filter(Sale.shift_id==shift.id,Sale.payment_method=="Cash").scalar()
-    expected=shift.opening_float+Decimal(str(cash_sales))
+    cash_sales=db.query(func.coalesce(func.sum(Sale.total),0)).filter(Sale.shift_id==shift.id,Sale.payment_method=="Cash",Sale.voided_at.is_(None)).scalar()
+    cash_credit_payments=db.query(func.coalesce(func.sum(CreditPayment.amount),0)).filter(CreditPayment.shift_id==shift.id,CreditPayment.payment_method=="Cash").scalar()
+    cash_expenses=db.query(func.coalesce(func.sum(Expense.amount),0)).filter(Expense.shift_id==shift.id,Expense.payment_method=="Cash").scalar()
+    expected=shift.opening_float+Decimal(str(cash_sales))+Decimal(str(cash_credit_payments))-Decimal(str(cash_expenses))
     variance=data.counted_cash-expected
     shift.counted_cash=data.counted_cash
     shift.expected_cash=expected
@@ -607,6 +793,221 @@ def create_user(data:UserIn,db:Session=Depends(get_db),user:User=Depends(adminis
     u=User(username=data.username,full_name=data.full_name,role=data.role,password_hash=pwd.hash(data.password)); db.add(u); db.commit()
     logger.info("user created by=%s username=%s role=%s", user.username, u.username, u.role)
     return {"id":u.id,"username":u.username,"role":u.role}
+
+@app.patch("/api/v1/users/{uid}")
+def update_user(uid:int, data:UserUpdateIn, request:Request, db:Session=Depends(get_db), user:User=Depends(administrator)):
+    u=db.get(User,uid)
+    if not u: raise HTTPException(404,"User not found")
+    changes=[]
+    if data.full_name is not None:
+        u.full_name=data.full_name; changes.append("full_name")
+    if data.role is not None:
+        u.role=data.role; changes.append(f"role={data.role}")
+    if data.active is not None:
+        if u.id == user.id and not data.active:
+            raise HTTPException(400,"You cannot deactivate your own account")
+        u.active=data.active
+        if not data.active:
+            u.token_version=(u.token_version or 0)+1
+        changes.append(f"active={data.active}")
+    if data.password is not None:
+        if not password_is_strong(data.password):
+            raise HTTPException(400,"Password must be at least 10 characters and include a letter and a number")
+        u.password_hash=pwd.hash(data.password)
+        u.token_version=(u.token_version or 0)+1
+        changes.append("password_reset")
+    log_audit(db, user.id, "user_update", "user", u.id, f"{u.username}: {', '.join(changes)}", _client_ip(request))
+    db.commit(); db.refresh(u)
+    return {"id":u.id,"username":u.username,"full_name":u.full_name,"role":u.role,"active":u.active}
+
+# ---------------------------------------------------------------------------
+# Customers & Credit Ledger
+# ---------------------------------------------------------------------------
+@app.get("/api/v1/customers")
+def list_customers(q:Optional[str]=Query(default=None,max_length=80), db:Session=Depends(get_db), user:User=Depends(current_user)):
+    query=db.query(Customer).filter(Customer.active.is_(True))
+    if q:
+        term=q.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")
+        query=query.filter(Customer.name.ilike(f"%{term}%",escape="\\") | Customer.phone.ilike(f"%{term}%",escape="\\"))
+    rows=query.order_by(Customer.name).all()
+    out=[]
+    for c in rows:
+        bal=db.query(func.coalesce(func.sum(Sale.balance_due),0)).filter(Sale.customer_id==c.id,Sale.voided_at.is_(None),Sale.balance_due>0).scalar()
+        out.append({"id":c.id,"name":c.name,"phone":c.phone,"email":c.email,"address":c.address,"credit_limit":c.credit_limit,"outstanding_balance":Decimal(str(bal)),"note":c.note})
+    return out
+
+@app.post("/api/v1/customers")
+def create_customer(data:CustomerIn, request:Request, db:Session=Depends(get_db), user:User=Depends(current_user)):
+    c=Customer(**data.model_dump())
+    db.add(c); db.flush()
+    log_audit(db, user.id, "customer_create", "customer", c.id, f"Created customer {c.name}", _client_ip(request))
+    db.commit(); db.refresh(c)
+    return {"id":c.id,"name":c.name,"phone":c.phone,"credit_limit":c.credit_limit,"outstanding_balance":Decimal("0.00")}
+
+@app.get("/api/v1/customers/{cid}/ledger")
+def customer_ledger(cid:int, db:Session=Depends(get_db), user:User=Depends(current_user)):
+    c=db.get(Customer,cid)
+    if not c: raise HTTPException(404,"Customer not found")
+    sales_rows=db.query(Sale).filter(Sale.customer_id==cid,Sale.voided_at.is_(None)).order_by(Sale.created_at.desc()).limit(100).all()
+    payments_rows=db.query(CreditPayment).filter(CreditPayment.customer_id==cid).order_by(CreditPayment.created_at.desc()).limit(100).all()
+    bal=sum((s.balance_due for s in sales_rows if s.balance_due>0), Decimal("0.00"))
+    return {
+        "customer":{"id":c.id,"name":c.name,"phone":c.phone,"credit_limit":c.credit_limit,"outstanding_balance":bal},
+        "sales":[{"id":s.id,"receipt_no":s.receipt_no,"total":s.total,"amount_paid":s.amount_paid,"balance_due":s.balance_due,"credit_status":s.credit_status,"due_date":s.due_date,"created_at":s.created_at} for s in sales_rows],
+        "payments":[{"id":p.id,"sale_id":p.sale_id,"amount":p.amount,"payment_method":p.payment_method,"note":p.note,"created_at":p.created_at} for p in payments_rows],
+    }
+
+@app.post("/api/v1/customers/{cid}/payments")
+def record_credit_payment(cid:int, data:CreditPaymentIn, request:Request, db:Session=Depends(get_db), user:User=Depends(current_user)):
+    c=db.get(Customer,cid)
+    if not c or not c.active: raise HTTPException(404,"Customer not found")
+    open_shift=db.query(CashShift).filter(CashShift.cashier_id==user.id,CashShift.status=="open").first()
+    if data.payment_method=="Cash" and not open_shift:
+        raise HTTPException(409,"Open a cash shift before receiving cash credit payments")
+    remaining=data.amount.quantize(Decimal("0.01"))
+    if data.sale_id:
+        target_sales=db.query(Sale).filter(Sale.id==data.sale_id,Sale.customer_id==cid,Sale.voided_at.is_(None),Sale.balance_due>0).with_for_update().all()
+        if not target_sales: raise HTTPException(404,"Open credit sale not found for this customer")
+    else:
+        target_sales=db.query(Sale).filter(Sale.customer_id==cid,Sale.voided_at.is_(None),Sale.balance_due>0).order_by(Sale.created_at.asc()).with_for_update().all()
+    if not target_sales:
+        raise HTTPException(400,"Customer has no outstanding credit balance")
+    total_due=sum((s.balance_due for s in target_sales), Decimal("0.00"))
+    if remaining > total_due:
+        raise HTTPException(400, f"Payment ({remaining}) exceeds outstanding balance ({total_due})")
+    applied=Decimal("0.00")
+    for s in target_sales:
+        if remaining <= 0: break
+        pay=min(remaining, s.balance_due)
+        s.amount_paid += pay
+        s.balance_due -= pay
+        s.credit_status = "paid" if s.balance_due == 0 else "partial"
+        remaining -= pay
+        applied += pay
+    cp=CreditPayment(customer_id=cid,sale_id=data.sale_id,amount=applied,payment_method=data.payment_method,received_by=user.id,shift_id=open_shift.id if (open_shift and data.payment_method=="Cash") else None,note=data.note)
+    db.add(cp)
+    log_audit(db, user.id, "credit_payment", "customer", cid, f"Received {applied} via {data.payment_method}", _client_ip(request))
+    db.commit()
+    return {"message":"Credit payment recorded","amount_applied":applied,"new_balance":total_due-applied}
+
+@app.get("/api/v1/reports/credit-aging")
+def credit_aging(db:Session=Depends(get_db), user:User=Depends(current_user)):
+    now=datetime.utcnow()
+    open_sales=db.query(Sale).filter(Sale.voided_at.is_(None),Sale.balance_due>0).all()
+    buckets={"current":Decimal("0"),"1_7_days":Decimal("0"),"8_30_days":Decimal("0"),"over_30_days":Decimal("0")}
+    by_customer={}
+    for s in open_sales:
+        ref=s.due_date or s.created_at
+        days=(now - ref).days
+        if days <= 0: buckets["current"] += s.balance_due
+        elif days <= 7: buckets["1_7_days"] += s.balance_due
+        elif days <= 30: buckets["8_30_days"] += s.balance_due
+        else: buckets["over_30_days"] += s.balance_due
+        cid=s.customer_id or 0
+        if cid not in by_customer:
+            cust=db.get(Customer,cid) if cid else None
+            by_customer[cid]={"customer_id":cid,"name":cust.name if cust else "Unknown","phone":cust.phone if cust else "","balance_due":Decimal("0"),"oldest_days":0}
+        by_customer[cid]["balance_due"] += s.balance_due
+        by_customer[cid]["oldest_days"] = max(by_customer[cid]["oldest_days"], max(0, days))
+    return {"total_outstanding":sum(buckets.values(),Decimal("0")),"buckets":buckets,"customers":sorted(by_customer.values(),key=lambda x:x["balance_due"],reverse=True)}
+
+# ---------------------------------------------------------------------------
+# Sales Returns & Voids (with automatic Credit Clear)
+# ---------------------------------------------------------------------------
+@app.post("/api/v1/sales/{sid}/return")
+def return_sale(sid:int, data:SaleReturnIn, request:Request, db:Session=Depends(get_db), user:User=Depends(manager_user)):
+    sale=db.query(Sale).filter(Sale.id==sid).with_for_update().first()
+    if not sale: raise HTTPException(404,"Sale not found")
+    if sale.voided_at: raise HTTPException(409,"Cannot return items from a voided sale")
+    sale_items_by_pid={i.product_id: i for i in sale.items}
+    total_refund=Decimal("0.00")
+    ret=SaleReturn(sale_id=sale.id,returned_by=user.id,approved_by=user.id,total_refund=Decimal("0.00"),refund_method=data.refund_method,reason=data.reason)
+    db.add(ret); db.flush()
+    for line in data.items:
+        si=sale_items_by_pid.get(line.product_id)
+        if not si or line.quantity > si.quantity:
+            raise HTTPException(400, f"Invalid return quantity for product {line.product_id}")
+        p=db.query(Product).filter(Product.id==line.product_id).with_for_update().first()
+        if p:
+            p.quantity += line.quantity
+            db.add(StockMovement(product_id=p.id,movement_type="return",quantity=line.quantity,note=f"Return {sale.receipt_no}",user_id=user.id))
+        line_total=(si.unit_price * line.quantity).quantize(Decimal("0.01"))
+        total_refund += line_total
+        db.add(SaleReturnItem(return_id=ret.id,product_id=line.product_id,quantity=line.quantity,unit_price=si.unit_price,line_total=line_total))
+    ret.total_refund=total_refund
+    # Clear out credit balance when returned
+    credit_cleared=Decimal("0.00")
+    if sale.balance_due > 0:
+        credit_cleared=min(sale.balance_due, total_refund)
+        sale.balance_due -= credit_cleared
+        if sale.balance_due == 0:
+            sale.credit_status="returned" if total_refund >= sale.total else "paid"
+    log_audit(db, user.id, "sale_return", "sale", sale.id, f"Returned {total_refund} on {sale.receipt_no}, credit cleared {credit_cleared}", _client_ip(request))
+    db.commit()
+    return {"return_id":ret.id,"sale_id":sale.id,"total_refund":total_refund,"credit_cleared":credit_cleared,"remaining_balance_due":sale.balance_due}
+
+@app.post("/api/v1/sales/{sid}/void")
+def void_sale(sid:int, data:SaleVoidIn, request:Request, db:Session=Depends(get_db), user:User=Depends(manager_user)):
+    sale=db.query(Sale).filter(Sale.id==sid).with_for_update().first()
+    if not sale: raise HTTPException(404,"Sale not found")
+    if sale.voided_at: raise HTTPException(409,"Sale is already voided")
+    for si in sale.items:
+        p=db.query(Product).filter(Product.id==si.product_id).with_for_update().first()
+        if p:
+            p.quantity += si.quantity
+            db.add(StockMovement(product_id=p.id,movement_type="void",quantity=si.quantity,note=f"Void {sale.receipt_no}",user_id=user.id))
+    sale.voided_at=datetime.utcnow()
+    sale.voided_by=user.id
+    sale.void_reason=data.reason
+    sale.balance_due=Decimal("0.00")
+    sale.credit_status="voided"
+    log_audit(db, user.id, "sale_void", "sale", sale.id, f"Voided {sale.receipt_no}: {data.reason}", _client_ip(request))
+    db.commit()
+    return {"message":"Sale voided and stock restored","sale_id":sale.id,"receipt_no":sale.receipt_no}
+
+# ---------------------------------------------------------------------------
+# Suppliers & Audit Logs & CSV Exports
+# ---------------------------------------------------------------------------
+@app.get("/api/v1/suppliers")
+def list_suppliers(db:Session=Depends(get_db), user:User=Depends(manager_user)):
+    rows=db.query(Supplier).filter(Supplier.active.is_(True)).order_by(Supplier.name).all()
+    out=[]
+    for s in rows:
+        bal=db.query(func.coalesce(func.sum(Purchase.balance_due),0)).filter(Purchase.supplier_id==s.id,Purchase.balance_due>0).scalar()
+        out.append({"id":s.id,"name":s.name,"phone":s.phone,"email":s.email,"balance_due":Decimal(str(bal))})
+    return out
+
+@app.post("/api/v1/suppliers")
+def create_supplier(data:SupplierIn, db:Session=Depends(get_db), user:User=Depends(manager_user)):
+    s=Supplier(**data.model_dump()); db.add(s); db.commit(); db.refresh(s)
+    return {"id":s.id,"name":s.name,"phone":s.phone,"balance_due":Decimal("0.00")}
+
+@app.get("/api/v1/audit-logs")
+def get_audit_logs(limit:int=Query(default=100,ge=1,le=500), db:Session=Depends(get_db), user:User=Depends(manager_user)):
+    rows=db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit).all()
+    return [{"id":a.id,"user_id":a.user_id,"action":a.action,"entity_type":a.entity_type,"entity_id":a.entity_id,"details":a.details,"ip_address":a.ip_address,"created_at":a.created_at} for a in rows]
+
+@app.get("/api/v1/exports/{kind}")
+def export_csv(kind:str, db:Session=Depends(get_db), user:User=Depends(manager_user)):
+    import csv, io
+    buf=io.StringIO()
+    w=csv.writer(buf)
+    if kind == "sales":
+        w.writerow(["Receipt No","Date","Payment Method","Total","Paid","Balance Due","Status"])
+        for s in db.query(Sale).order_by(Sale.created_at.desc()).limit(2000).all():
+            w.writerow([s.receipt_no,s.created_at.isoformat(),s.payment_method,s.total,s.amount_paid,s.balance_due,s.credit_status])
+    elif kind == "credit":
+        w.writerow(["Customer","Phone","Receipt No","Total","Paid","Balance Due","Due Date","Status"])
+        for s in db.query(Sale).filter(Sale.voided_at.is_(None),Sale.balance_due>0).order_by(Sale.created_at.asc()).all():
+            c=db.get(Customer,s.customer_id) if s.customer_id else None
+            w.writerow([c.name if c else "Unknown",c.phone if c else "",s.receipt_no,s.total,s.amount_paid,s.balance_due,s.due_date.isoformat() if s.due_date else "",s.credit_status])
+    elif kind == "inventory":
+        w.writerow(["SKU","Name","Category","Quantity","Cost Price","Selling Price","Reorder Level"])
+        for p in db.query(Product).filter(Product.active.is_(True)).order_by(Product.name).all():
+            w.writerow([p.sku,p.name,p.category,p.quantity,p.cost_price,p.selling_price,p.reorder_level])
+    else:
+        raise HTTPException(400,"Unsupported export kind")
+    return Response(content=buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="shopdesk-{kind}.csv"'})
 
 # ---------------------------------------------------------------------------
 # In-app notifications + Web Push (VAPID)
