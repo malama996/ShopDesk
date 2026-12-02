@@ -1138,7 +1138,7 @@ def unsubscribe_push(data: PushEndpointIn, db: Session = Depends(get_db), user: 
     return {"subscribed": False, "removed": removed}
 
 @app.post("/api/v1/notifications/test")
-def test_notification(background: BackgroundTasks, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def test_notification(background: BackgroundTasks, db: Session = Depends(get_db), user: User = Depends(administrator)):
     db.add(AppNotification(user_id=user.id, title="Test notification", body="Push notifications are working on this device.", kind="test", page="Settings"))
     db.commit()
     background.add_task(

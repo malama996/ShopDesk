@@ -683,6 +683,7 @@ function App() {
               onInstall={installApp}
               request={request}
               refreshNotifications={loadInbox}
+              isSystemAdmin={isSystemAdmin}
             />
           )}
         </div>
@@ -2859,6 +2860,7 @@ function SettingsPage({
   onInstall,
   request,
   refreshNotifications,
+  isSystemAdmin,
 }: {
   theme: "light" | "dark";
   setTheme: (theme: "light" | "dark") => void;
@@ -2867,6 +2869,7 @@ function SettingsPage({
   onInstall: () => void;
   request: (path: string, options?: RequestInit) => Promise<any>;
   refreshNotifications: () => Promise<void>;
+  isSystemAdmin?: boolean;
 }) {
   const [passwordMessage, setPasswordMessage] = useState("");
   const [passwordBusy, setPasswordBusy] = useState(false);
@@ -3156,7 +3159,7 @@ function SettingsPage({
               the server before devices can subscribe.
             </p>
           )}
-          {(pushState === "on" || pushState === "off") && (
+          {isSystemAdmin && (pushState === "on" || pushState === "off") && (
             <button
               type="button"
               className="secondary-btn"
